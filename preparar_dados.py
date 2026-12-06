@@ -3,10 +3,10 @@ import math
 import openpyxl
 
 # ficheiros de entrada
-FICHEIRO_2025 = "2025_ar_mapa_resultados.xlsx"
+FICHEIRO_2025 = "data/2025_ar_mapa_resultados.xlsx"
 FICHEIRO_2024 = "originais/2024_ar_quadro_resultados.xlsx"
 FICHEIRO_2022 = "originais/2022ar_quadro_resultados.xlsx"
-GEO_DISTRITOS = "ContinenteDistritos_geo.geojson"
+GEO_DISTRITOS = "data/ContinenteDistritos_geo.geojson"
 GEO_CONCELHOS = "originais/ContinenteConcelhos.geojson"
 CONCELHOS_MAI = "originais/concelhos_mai.json"
 
