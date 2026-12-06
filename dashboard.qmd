@@ -1,0 +1,1113 @@
+---
+title: "Portugal - Legislativas 2025"
+format:
+  dashboard:
+    theme: cosmo
+    css: estilos.css
+    include-in-header:
+      text: |
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+execute:
+  echo: false
+---
+
+# Mapas {scrolling="true"}
+
+```{ojs}
+//| output: false
+// biblioteca leaflet para os mapas
+L = require("leaflet@1.9.4")
+```
+
+```{ojs}
+//| output: false
+// resultados de 2025 por circulo eleitoral
+dados = FileAttachment("resultados.json").json()
+```
+
+```{ojs}
+//| output: false
+// limites dos distritos do continente
+distritosGeo = FileAttachment("distritos.geojson").json()
+```
+
+```{ojs}
+//| output: false
+// entradas do json que nao sao partidos
+naoPartidos = ["Inscritos", "Votantes", "Brancos", "Nulos", "Validos"]
+```
+
+```{ojs}
+//| output: false
+// partidos ordenados pelo total de votos a nivel nacional
+partidos = Object.keys(dados).filter(k => !naoPartidos.includes(k)).sort((a, b) => dados[b].Total - dados[a].Total)
+```
+
+```{ojs}
+//| output: false
+// circulos eleitorais (sem o total nacional)
+circulos = Object.keys(dados.Inscritos).filter(d => d != "Total")
+```
+
+```{ojs}
+//| output: false
+// distritos que existem no mapa (so o continente)
+continente = distritosGeo.features.map(f => f.properties.Distrito)
+```
+
+```{ojs}
+//| output: false
+// numero com espacos a separar os milhares, por exemplo 10 848 816
+fmtNum = n => n.toLocaleString("pt-PT")
+```
+
+```{ojs}
+//| output: false
+// valor entre 0 e 1 passado para percentagem com 2 casas decimais
+pct = v => (v * 100).toFixed(2) + "%"
+```
+
+```{ojs}
+//| output: false
+// cor de cada partido, usada em todos os graficos
+function getPartyColors() {
+  return {
+    "PPD/PSD.CDS-PP": "#f39c34",
+    "PPD/PSD.CDS-PP.PPM": "#f6b86b",
+    "PS": "#e2619d",
+    "CH": "#22385c",
+    "IL": "#2fb3e6",
+    "L": "#72b84a",
+    "B.E.": "#a3203f",
+    "PCP-PEV": "#e0302b",
+    "PAN": "#14897a",
+    "JPP": "#3b9e5f",
+    "ADN": "#7a5ba3",
+    "R.I.R.": "#c9a227",
+    "VP": "#5b3f8c",
+    "PCTP/MRPP": "#8b1a1a",
+    "ND": "#3f5d7d",
+    "PLS": "#d4b84a",
+    "PPM": "#2a4a8f",
+    "E": "#6d6d6d",
+    "NC": "#e4572e",
+    "MPT": "#4f7d3a",
+    "PTP": "#b5524b"
+  }
+}
+```
+
+```{ojs}
+//| output: false
+// tabela de cores guardada para nao ser criada sempre
+cores = getPartyColors()
+```
+
+```{ojs}
+//| output: false
+// cor de um partido, cinzento se nao estiver na tabela
+corPartido = p => cores[p] ?? "#9e9e9e"
+```
+
+```{ojs}
+//| output: false
+// votos de todos os partidos num local, do mais para o menos votado
+// fonte e um json no formato do resultados.json (distritos, concelhos ou um ano do historico)
+function votosEm(fonte, local) {
+  // fica so com os partidos que tem votos neste local
+  const lista = Object.keys(fonte).filter(p => !naoPartidos.includes(p) && p != "Nome" && p != "Distrito" && fonte[p][local] != undefined)
+  // para cada partido guarda os votos e a percentagem dos votos validos
+  const linhas = lista.map(p => ({ partido: p, votos: fonte[p][local], percentagem: fonte[p][local] / fonte.Validos[local] }))
+  // ordena do mais votado para o menos votado
+  return linhas.sort((a, b) => b.votos - a.votos)
+}
+```
+
+```{ojs}
+//| output: false
+// votos de todos os partidos num distrito, do mais para o menos votado
+function votosPorDistrito(distrito) {
+  return votosEm(dados, distrito)
+}
+```
+
+```{ojs}
+//| output: false
+// votos de um partido em cada circulo, do maior para o menor
+function partyVotesByDistrict(partido) {
+  // circulos onde o partido concorreu
+  const lista = circulos.filter(d => dados[partido][d] != undefined)
+  // votos e percentagem em cada circulo
+  const linhas = lista.map(d => ({ distrito: d, votos: dados[partido][d], percentagem: dados[partido][d] / dados.Validos[d] }))
+  return linhas.sort((a, b) => b.votos - a.votos)
+}
+```
+
+```{ojs}
+//| output: false
+// partido mais votado num distrito (o primeiro da lista ordenada)
+vencedor = distrito => votosPorDistrito(distrito)[0].partido
+```
+
+```{ojs}
+//| output: false
+// abstencao = 1 - votantes / inscritos
+abstencao = distrito => 1 - dados.Votantes[distrito] / dados.Inscritos[distrito]
+```
+
+```{ojs}
+//| output: false
+// circulos ordenados pela abstencao, da menor para a maior
+porAbstencao = circulos.map(d => ({ distrito: d, abstencao: abstencao(d) })).sort((a, b) => a.abstencao - b.abstencao)
+```
+
+```{ojs}
+//| output: false
+// mesma lista so com os distritos do continente
+porAbstencaoContinente = porAbstencao.filter(d => continente.includes(d.distrito))
+```
+
+```{ojs}
+//| output: false
+// cria um mapa leaflet com as regioes de um geojson (distritos ou concelhos)
+// chave(feature) da o identificador de cada regiao
+// estilo(id) da o estilo de cada regiao, tooltip(id) o texto a mostrar
+// aoClicar(id) e chamado ao clicar numa regiao ("Total" ao clicar fora)
+function criarMapa(geo, chave, estilo, tooltip, aoClicar) {
+  // elemento onde o mapa e desenhado
+  const div = html`<div class="mapa"></div>`
+  // mapa centrado em Portugal, com o zoom da roda do rato desligado para nao atrapalhar o scroll da pagina
+  const mapa = L.map(div, { zoomSnap: 0.25, scrollWheelZoom: false }).setView([39.6, -8.0], 6)
+
+  // fundo do mapa do OpenStreetMap
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OpenStreetMap" }).addTo(mapa)
+
+  // camada com as regioes do geojson
+  const camada = L.geoJSON(geo, {
+    // cor e borda de cada regiao
+    style: f => estilo(chave(f)),
+    // eventos de cada regiao
+    onEachFeature: (f, layer) => {
+      const nome = chave(f)
+      // o texto do tooltip e calculado so quando abre
+      layer.bindTooltip(() => tooltip(nome), { sticky: true })
+
+      // ao passar o rato a borda fica mais grossa e escura
+      layer.on("mouseover", () => {
+        layer.setStyle({ weight: 2.5, color: "#333" })
+        // poe a regiao por cima das vizinhas para a borda se ver toda
+        layer.bringToFront()
+      })
+      // ao sair volta ao estilo original
+      layer.on("mouseout", () => camada.resetStyle(layer))
+
+      // so alguns mapas reagem ao clique
+      if (aoClicar) {
+        layer.on("click", e => {
+          // impede que o clique chegue ao mapa (que voltaria ao total)
+          L.DomEvent.stopPropagation(e)
+          aoClicar(nome)
+        })
+      }
+    }
+  }).addTo(mapa)
+
+  // clicar fora das regioes volta ao total
+  if (aoClicar) mapa.on("click", () => aoClicar("Total"))
+
+  // o leaflet so sabe o tamanho do mapa depois de estar na pagina,
+  // por isso o tamanho e recalculado sempre que o cartao muda
+  let ajustado = false
+  new ResizeObserver(() => {
+    // o cartao ainda esta escondido
+    if (div.clientHeight == 0) return
+    mapa.invalidateSize()
+    // na primeira vez o zoom e ajustado para se verem todas as regioes
+    if (!ajustado) {
+      mapa.fitBounds(camada.getBounds())
+      ajustado = true
+    }
+  }).observe(div)
+
+  return { div, mapa, camada }
+}
+```
+
+```{ojs}
+//| output: false
+// adiciona uma caixa de legenda ao canto inferior direito do mapa
+function adicionarLegenda(mapa, conteudo) {
+  const legenda = L.control({ position: "bottomright" })
+  legenda.onAdd = () => html`<div class="legenda">${conteudo}</div>`
+  legenda.addTo(mapa)
+}
+```
+
+```{ojs}
+//| output: false
+// percentagem dos 8 partidos mais votados em cada circulo (para o mapa de calor)
+dadosCalor = partidos.slice(0, 8).flatMap(p => circulos.map(d => ({ partido: p, distrito: d, percentagem: (dados[p][d] ?? 0) / dados.Validos[d] })))
+```
+
+```{ojs}
+//| output: false
+// quadrado com a cor do partido seguido do nome, usado nas tabelas e legendas
+etiquetaPartido = p => html`<span class="cor" style="background:${corPartido(p)}"></span>${p}`
+```
+
+```{ojs}
+//| output: false
+// diferenca entre percentagens em pontos percentuais, com sinal (ex: +4.86 pp)
+pontos = v => (v >= 0 ? "+" : "") + (v * 100).toFixed(2) + " pp"
+```
+
+```{ojs}
+//| output: false
+// nos distritos o identificador e o nome
+porDistrito = f => f.properties.Distrito
+```
+
+```{ojs}
+//| output: false
+// nos concelhos o identificador e o codigo (ex: 1106 para Lisboa)
+porConcelho = f => f.properties.codigo
+```
+
+```{ojs}
+//| output: false
+// resultados de 2025 por concelho (extra)
+concelhos = FileAttachment("concelhos.json").json()
+```
+
+```{ojs}
+//| output: false
+// limites dos concelhos do continente
+concelhosGeo = FileAttachment("concelhos.geojson").json()
+```
+
+```{ojs}
+//| output: false
+// lista com o codigo de cada concelho
+codigosConcelhos = Object.keys(concelhos.Nome)
+```
+
+```{ojs}
+//| output: false
+// partidos com votos nos concelhos, do mais para o menos votado (soma de todos os concelhos)
+partidosConcelhos = Object.keys(concelhos).filter(k => !naoPartidos.includes(k) && k != "Nome" && k != "Distrito").sort((a, b) => d3.sum(Object.values(concelhos[b])) - d3.sum(Object.values(concelhos[a])))
+```
+
+```{ojs}
+//| output: false
+// partido mais votado num concelho
+vencedorConcelho = c => votosEm(concelhos, c)[0].partido
+```
+
+```{ojs}
+//| output: false
+// abstencao num concelho
+abstencaoConcelho = c => 1 - concelhos.Votantes[c] / concelhos.Inscritos[c]
+```
+
+```{ojs}
+//| output: false
+// concelhos ordenados pela abstencao, da menor para a maior
+concelhosPorAbstencao = codigosConcelhos.map(c => ({ codigo: c, abstencao: abstencaoConcelho(c) })).sort((a, b) => a.abstencao - b.abstencao)
+```
+
+```{ojs}
+//| output: false
+// numero de concelhos ganhos por cada partido
+// d3.rollups agrupa os concelhos pelo vencedor e conta quantos tem cada grupo
+vitoriasConcelhos = d3.rollups(codigosConcelhos, v => v.length, vencedorConcelho).map(([partido, n]) => ({ partido: partido, concelhos: n })).sort((a, b) => b.concelhos - a.concelhos)
+```
+
+```{ojs}
+//| output: false
+// nome do concelho com o distrito, para tabelas e tooltips
+nomeConcelho = c => concelhos.Nome[c] + " (" + concelhos.Distrito[c] + ")"
+```
+
+```{ojs}
+//| output: false
+// resultados de 2022, 2024 e 2025 por circulo (extra)
+historico = FileAttachment("historico.json").json()
+```
+
+```{ojs}
+//| output: false
+// anos disponiveis: 2022, 2024 e 2025
+anos = Object.keys(historico)
+```
+
+```{ojs}
+//| output: false
+// percentagem de um partido num local e ano (0 se nao concorreu)
+percentagemAno = (ano, partido, local) => (historico[ano][partido]?.[local] ?? 0) / historico[ano].Validos[local]
+```
+
+```{ojs}
+//| output: false
+// partido mais votado num local e ano
+vencedorAno = (ano, local) => votosEm(historico[ano], local)[0].partido
+```
+
+```{ojs}
+//| output: false
+// partidos a comparar: os 8 mais votados em 2025
+partidosHistorico = votosEm(historico["2025"], "Total").slice(0, 8).map(d => d.partido)
+```
+
+```{ojs}
+//| output: false
+// abstencao nacional em cada ano
+abstencaoAnos = anos.map(ano => ({ ano: ano, abstencao: 1 - historico[ano].Votantes.Total / historico[ano].Inscritos.Total }))
+```
+
+```{ojs}
+//| output: false
+// uma linha por ano e partido, para o grafico de evolucao
+evolucao = anos.flatMap(ano => partidosHistorico.map(p => ({ ano: ano, partido: p, percentagem: percentagemAno(ano, p, "Total") })))
+```
+
+```{ojs}
+//| output: false
+// mapa do vencedor por ano, criado uma so vez
+// o ano mostrado fica em estado.ano e e mudado na pagina Historico
+mapaAnos = {
+  // ano mostrado no inicio
+  const estado = { ano: "2025" }
+  const m = criarMapa(
+    distritosGeo,
+    porDistrito,
+    // cor do partido que ganhou o distrito no ano escolhido
+    d => ({ fillColor: corPartido(vencedorAno(estado.ano, d)), fillOpacity: 0.75, color: "white", weight: 1 }),
+    // tooltip com o vencedor e a sua percentagem
+    d => `<b>${d}</b> (${estado.ano})<br>Vencedor: ${vencedorAno(estado.ano, d)} (${pct(votosEm(historico[estado.ano], d)[0].percentagem)})`
+  )
+
+  // legenda com os partidos que ganharam algum distrito em algum ano (o Set remove repetidos)
+  const vencedores = [...new Set(anos.flatMap(a => continente.map(d => vencedorAno(a, d))))]
+  adicionarLegenda(m.mapa, vencedores.map(p => html`<div>${etiquetaPartido(p)}</div>`))
+
+  // guarda o estado para ser mudado pelo controlo do ano
+  m.estado = estado
+  // apaga o mapa quando a celula e recalculada
+  invalidation.then(() => m.mapa.remove())
+  return m
+}
+```
+
+## Row {height=180px}
+
+```{ojs}
+//| content: valuebox
+//| title: "Taxa de abstenção nacional"
+//| icon: person-x
+//| color: "#4f6d8f"
+// abstencao no total nacional
+html`<span>${pct(abstencao("Total"))}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Total de inscritos"
+//| icon: people
+//| color: "#4f6d8f"
+html`<span>${fmtNum(dados.Inscritos.Total)}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Total de votantes"
+//| icon: check2-square
+//| color: "#4f6d8f"
+html`<span>${fmtNum(dados.Votantes.Total)}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Distrito com menor abstenção"
+//| icon: arrow-down-circle
+//| color: "#6c8ebf"
+// primeiro da lista ordenada pela abstencao
+html`<span>${porAbstencaoContinente[0].distrito + " (" + pct(porAbstencaoContinente[0].abstencao) + ")"}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Distrito com maior abstenção"
+//| icon: arrow-up-circle
+//| color: "#6c8ebf"
+// ultimo da lista ordenada pela abstencao
+html`<span>${porAbstencaoContinente[porAbstencaoContinente.length - 1].distrito + " (" + pct(porAbstencaoContinente[porAbstencaoContinente.length - 1].abstencao) + ")"}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Partido mais votado"
+//| icon: trophy
+//| color: "#f39c34"
+// vencedor nacional e a sua percentagem
+html`<span>${vencedor("Total") + " (" + pct(dados[vencedor("Total")].Total / dados.Validos.Total) + ")"}</span>`
+```
+
+## Row {height=560px}
+
+### Column {width=60%}
+
+```{ojs}
+//| title: "Partido mais votado por distrito"
+
+// mapa do vencedor em cada distrito
+// ao clicar num distrito o valor deste mapa passa a ser o nome do distrito
+viewof distritoSel = {
+  const { div, mapa } = criarMapa(
+    distritosGeo,
+    porDistrito,
+    // cada distrito com a cor do partido vencedor
+    d => ({ fillColor: corPartido(vencedor(d)), fillOpacity: 0.75, color: "white", weight: 1 }),
+    // tooltip com o vencedor e a abstencao
+    d => `<b>${d}</b><br>Vencedor: ${vencedor(d)} (${pct(votosPorDistrito(d)[0].percentagem)})<br>Abstenção: ${pct(abstencao(d))}`,
+    // ao clicar guarda o distrito e avisa as celulas que dependem dele
+    d => {
+      div.value = d
+      div.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+  )
+
+  // legenda so com os partidos que ganharam algum distrito
+  const vencedores = [...new Set(continente.map(vencedor))]
+  adicionarLegenda(mapa, vencedores.map(p => html`<div>${etiquetaPartido(p)}</div>`))
+
+  // no inicio mostra o total nacional
+  div.value = "Total"
+  invalidation.then(() => mapa.remove())
+  return div
+}
+```
+
+### Column {width=40%}
+
+```{ojs}
+//| title: "Votos por partido"
+
+{
+  // titulo da tabela
+  const nome = distritoSel == "Total" ? "Portugal (total nacional)" : distritoSel
+  // tabela com os votos de todos os partidos no distrito escolhido
+  const tabela = Inputs.table(votosPorDistrito(distritoSel), {
+    columns: ["partido", "votos", "percentagem"],
+    header: { partido: "Partido", votos: "Votos", percentagem: "% votos válidos" },
+    format: { partido: etiquetaPartido, votos: fmtNum, percentagem: pct },
+    rows: 25
+  })
+
+  // titulo, dados de participacao, ajuda e tabela
+  return html`<div>
+    <h5>${nome}</h5>
+    <div class="info-distrito">
+      Inscritos: ${fmtNum(dados.Inscritos[distritoSel])} |
+      Votantes: ${fmtNum(dados.Votantes[distritoSel])} |
+      Abstenção: ${pct(abstencao(distritoSel))}
+    </div>
+    <div class="ajuda">Clique num distrito para ver os seus resultados, clique fora para voltar ao total nacional.</div>
+    ${tabela}
+  </div>`
+}
+```
+
+## Row {height=560px}
+
+### Column {width=60%}
+
+::: {.card title="Intensidade de voto por partido"}
+
+```{ojs}
+// lista para escolher o partido
+viewof partidoSel = Inputs.select(partidos, { label: "Partido", value: "PS" })
+```
+
+```{ojs}
+// mapa com a forca do partido escolhido em cada distrito
+// a opacidade e votos_partido / total_votos_distrito,
+// normalizada pelo maior valor para que as diferencas se notem
+mapaIntensidade = {
+  // parte dos votos validos que foi para o partido
+  const proporcao = d => (dados[partidoSel][d] ?? 0) / dados.Validos[d]
+  // maior proporcao nos distritos do continente
+  const maximo = d3.max(continente, proporcao)
+  // opacidade entre 0.05 e 0.9
+  const opacidade = d => maximo > 0 ? 0.05 + 0.85 * proporcao(d) / maximo : 0
+
+  const { div, mapa } = criarMapa(
+    distritosGeo,
+    porDistrito,
+    d => ({ fillColor: corPartido(partidoSel), fillOpacity: opacidade(d), color: "#888", weight: 1 }),
+    d => `<b>${d}</b><br>${partidoSel}: ${fmtNum(dados[partidoSel][d] ?? 0)} votos<br>${pct(proporcao(d))} dos votos válidos`
+  )
+
+  // legenda com a escala de cor, do branco a cor do partido
+  const cor = corPartido(partidoSel)
+  adicionarLegenda(mapa, html`<div>${partidoSel}</div>
+    <div class="barra" style="background: linear-gradient(to right, white, ${cor})"></div>
+    <div>0% a ${pct(maximo)}</div>`)
+
+  invalidation.then(() => mapa.remove())
+  return div
+}
+```
+
+:::
+
+### Column {width=40%}
+
+```{ojs}
+//| title: "Votos por distrito do partido selecionado"
+
+// tabela com os votos do partido escolhido em cada circulo
+Inputs.table(partyVotesByDistrict(partidoSel), {
+  columns: ["distrito", "votos", "percentagem"],
+  header: { distrito: "Distrito", votos: "Votos", percentagem: "% votos válidos" },
+  format: { votos: fmtNum, percentagem: pct },
+  rows: 25
+})
+```
+
+# Concelhos {scrolling="true"}
+
+## Row {height=180px}
+
+```{ojs}
+//| content: valuebox
+//| title: "Número de concelhos"
+//| icon: geo-alt
+//| color: "#4f6d8f"
+html`<span>${codigosConcelhos.length} (continente)</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Concelho com menor abstenção"
+//| icon: arrow-down-circle
+//| color: "#6c8ebf"
+// primeiro da lista ordenada pela abstencao
+html`<span>${concelhos.Nome[concelhosPorAbstencao[0].codigo] + " (" + pct(concelhosPorAbstencao[0].abstencao) + ")"}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Concelho com maior abstenção"
+//| icon: arrow-up-circle
+//| color: "#6c8ebf"
+// ultimo da lista ordenada pela abstencao
+html`<span>${concelhos.Nome[concelhosPorAbstencao[concelhosPorAbstencao.length - 1].codigo] + " (" + pct(concelhosPorAbstencao[concelhosPorAbstencao.length - 1].abstencao) + ")"}</span>`
+```
+
+```{ojs}
+//| content: valuebox
+//| title: "Partido que ganhou mais concelhos"
+//| icon: trophy
+//| color: "#f39c34"
+html`<span>${vitoriasConcelhos[0].partido + " (" + vitoriasConcelhos[0].concelhos + ")"}</span>`
+```
+
+## Row {height=600px}
+
+### Column {width=60%}
+
+```{ojs}
+//| title: "Partido mais votado por concelho"
+
+// mapa do vencedor em cada concelho, ao clicar o valor passa a ser o codigo do concelho
+viewof concelhoSel = {
+  const { div, mapa } = criarMapa(
+    concelhosGeo,
+    porConcelho,
+    // cada concelho com a cor do partido vencedor
+    c => ({ fillColor: corPartido(vencedorConcelho(c)), fillOpacity: 0.75, color: "white", weight: 0.5 }),
+    c => `<b>${nomeConcelho(c)}</b><br>Vencedor: ${vencedorConcelho(c)} (${pct(votosEm(concelhos, c)[0].percentagem)})<br>Abstenção: ${pct(abstencaoConcelho(c))}`,
+    // ao clicar guarda o concelho e avisa as celulas que dependem dele
+    c => {
+      div.value = c
+      div.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+  )
+
+  // legenda com os partidos que ganharam algum concelho
+  adicionarLegenda(mapa, vitoriasConcelhos.map(d => html`<div>${etiquetaPartido(d.partido)}</div>`))
+
+  div.value = "Total"
+  invalidation.then(() => mapa.remove())
+  return div
+}
+```
+
+### Column {width=40%}
+
+```{ojs}
+//| title: "Resultados do concelho"
+
+// sem concelho escolhido mostra quantos concelhos ganhou cada partido
+concelhoSel == "Total"
+  ? html`<div>
+      <h5>Concelhos ganhos por cada partido</h5>
+      <div class="ajuda">Clique num concelho para ver os seus resultados, clique fora para voltar a esta tabela.</div>
+      ${Inputs.table(vitoriasConcelhos, {
+        columns: ["partido", "concelhos"],
+        header: { partido: "Partido", concelhos: "Concelhos ganhos" },
+        format: { partido: etiquetaPartido }
+      })}
+    </div>`
+  : html`<div>
+      <h5>${nomeConcelho(concelhoSel)}</h5>
+      <div class="info-distrito">
+        Inscritos: ${fmtNum(concelhos.Inscritos[concelhoSel])} |
+        Votantes: ${fmtNum(concelhos.Votantes[concelhoSel])} |
+        Abstenção: ${pct(abstencaoConcelho(concelhoSel))}
+      </div>
+      <div class="ajuda">Clique fora dos concelhos para voltar à tabela geral.</div>
+      ${Inputs.table(votosEm(concelhos, concelhoSel), {
+        columns: ["partido", "votos", "percentagem"],
+        header: { partido: "Partido", votos: "Votos", percentagem: "% votos válidos" },
+        format: { partido: etiquetaPartido, votos: fmtNum, percentagem: pct },
+        rows: 25
+      })}
+    </div>`
+```
+
+## Row {height=600px}
+
+### Column {width=60%}
+
+::: {.card title="Intensidade de voto por partido nos concelhos"}
+
+```{ojs}
+// lista para escolher o partido
+viewof partidoConcelhoSel = Inputs.select(partidosConcelhos, { label: "Partido", value: "PS" })
+```
+
+```{ojs}
+// igual ao mapa de intensidade dos distritos, mas por concelho
+mapaIntensidadeConcelhos = {
+  // parte dos votos validos que foi para o partido
+  const proporcao = c => (concelhos[partidoConcelhoSel][c] ?? 0) / concelhos.Validos[c]
+  // maior proporcao em todos os concelhos
+  const maximo = d3.max(codigosConcelhos, proporcao)
+  // opacidade entre 0.05 e 0.9
+  const opacidade = c => maximo > 0 ? 0.05 + 0.85 * proporcao(c) / maximo : 0
+
+  const { div, mapa } = criarMapa(
+    concelhosGeo,
+    porConcelho,
+    c => ({ fillColor: corPartido(partidoConcelhoSel), fillOpacity: opacidade(c), color: "#999", weight: 0.5 }),
+    c => `<b>${nomeConcelho(c)}</b><br>${partidoConcelhoSel}: ${fmtNum(concelhos[partidoConcelhoSel][c] ?? 0)} votos<br>${pct(proporcao(c))} dos votos válidos`
+  )
+
+  // legenda com a escala de cor
+  adicionarLegenda(mapa, html`<div>${partidoConcelhoSel}</div>
+    <div class="barra" style="background: linear-gradient(to right, white, ${corPartido(partidoConcelhoSel)})"></div>
+    <div>0% a ${pct(maximo)}</div>`)
+
+  invalidation.then(() => mapa.remove())
+  return div
+}
+```
+
+:::
+
+### Column {width=40%}
+
+```{ojs}
+//| title: "Concelhos onde o partido teve maior percentagem"
+
+{
+  // concelhos onde o partido teve votos
+  const lista = codigosConcelhos.filter(c => concelhos[partidoConcelhoSel][c] != undefined)
+  // nome, votos e percentagem de cada concelho
+  const linhas = lista.map(c => ({ concelho: nomeConcelho(c), votos: concelhos[partidoConcelhoSel][c], percentagem: concelhos[partidoConcelhoSel][c] / concelhos.Validos[c] }))
+  // ordena da maior para a menor percentagem
+  linhas.sort((a, b) => b.percentagem - a.percentagem)
+
+  return Inputs.table(linhas, {
+    columns: ["concelho", "votos", "percentagem"],
+    header: { concelho: "Concelho", votos: "Votos", percentagem: "% votos válidos" },
+    format: { votos: fmtNum, percentagem: pct },
+    rows: 25
+  })
+}
+```
+
+# Histórico {scrolling="true"}
+
+## Row {height=480px}
+
+### Column {width=60%}
+
+```{ojs}
+//| title: "Evolução da percentagem dos principais partidos (2022, 2024, 2025)"
+
+// uma linha por partido, com um ponto em cada ano
+Plot.plot({
+  height: 340,
+  x: { label: "Ano", type: "point", padding: 0.3 },
+  y: { label: "% votos válidos", percent: true, grid: true },
+  // cada partido com a sua cor e legenda por cima do grafico
+  color: { domain: partidosHistorico, range: partidosHistorico.map(corPartido), legend: true },
+  marks: [
+    Plot.line(evolucao, { x: "ano", y: "percentagem", stroke: "partido", strokeWidth: 3 }),
+    Plot.dot(evolucao, { x: "ano", y: "percentagem", fill: "partido", r: 5, tip: true })
+  ]
+})
+```
+
+### Column {width=40%}
+
+```{ojs}
+//| title: "Abstenção nacional por ano"
+
+// uma barra por ano com o valor escrito por cima
+Plot.plot({
+  height: 400,
+  x: { label: null },
+  y: { label: "Abstenção (%)", percent: true, grid: true, domain: [0, 60] },
+  marks: [
+    Plot.barY(abstencaoAnos, { x: "ano", y: "abstencao", fill: "#6c8ebf", tip: true }),
+    Plot.text(abstencaoAnos, { x: "ano", y: "abstencao", text: d => pct(d.abstencao), dy: -10 })
+  ]
+})
+```
+
+## Row {height=660px}
+
+### Column {width=50%}
+
+::: {.card title="Partido mais votado por distrito em cada eleição"}
+
+```{ojs}
+// escolha do ano com um botao que mostra os anos em sequencia (animacao)
+viewof anoSel = {
+  // botoes para escolher o ano
+  const radio = Inputs.radio(anos, { label: "Ano", value: "2025" })
+  const botao = html`<button class="btn btn-sm btn-outline-secondary">Animar</button>`
+  const div = html`<div class="controlo-ano">${radio}${botao}</div>`
+  div.value = radio.value
+
+  // o evento do radio chega ao div, por isso basta atualizar o valor
+  radio.addEventListener("input", () => div.value = radio.value)
+
+  let temporizador = null
+  botao.onclick = () => {
+    // para uma animacao que ainda esteja a correr
+    clearInterval(temporizador)
+    let i = 0
+    // mostra o ano i e passa ao seguinte
+    const mostrar = () => {
+      radio.value = anos[i]
+      radio.dispatchEvent(new Event("input", { bubbles: true }))
+      i++
+      // no ultimo ano a animacao para
+      if (i == anos.length) clearInterval(temporizador)
+    }
+    mostrar()
+    // muda de ano a cada 1.5 segundos
+    temporizador = setInterval(mostrar, 1500)
+  }
+  invalidation.then(() => clearInterval(temporizador))
+
+  return div
+}
+```
+
+```{ojs}
+// o mapa e criado uma vez, aqui so muda o ano e as cores
+{
+  mapaAnos.estado.ano = anoSel
+  // aplica de novo o estilo, que agora usa o ano escolhido
+  mapaAnos.camada.setStyle(mapaAnos.camada.options.style)
+  return mapaAnos.div
+}
+```
+
+:::
+
+### Column {width=50%}
+
+::: {.card title="Variação de um partido entre eleições (pontos percentuais)"}
+
+```{ojs}
+// lista para escolher o partido
+viewof partidoHistSel = Inputs.select(partidosHistorico, { label: "Partido", value: "CH" })
+```
+
+```{ojs}
+// lista para escolher o ano a comparar com 2025
+viewof anoBaseSel = Inputs.select(["2022", "2024"], { label: "Comparar 2025 com", value: "2024" })
+```
+
+```{ojs}
+// azul onde o partido subiu, vermelho onde desceu
+mapaVariacao = {
+  // diferenca entre a percentagem de 2025 e a do ano escolhido
+  const variacao = d => percentagemAno("2025", partidoHistSel, d) - percentagemAno(anoBaseSel, partidoHistSel, d)
+  // maior variacao (em valor absoluto) para a escala ficar simetrica
+  const limite = d3.max(continente, d => Math.abs(variacao(d)))
+  // escala de cor de vermelho (desceu) a azul (subiu), branco no zero
+  const escala = d3.scaleDiverging([-limite, 0, limite], d3.interpolateRdBu)
+
+  const { div, mapa } = criarMapa(
+    distritosGeo,
+    porDistrito,
+    d => ({ fillColor: escala(variacao(d)), fillOpacity: 0.85, color: "#888", weight: 1 }),
+    d => `<b>${d}</b><br>${partidoHistSel}<br>${anoBaseSel}: ${pct(percentagemAno(anoBaseSel, partidoHistSel, d))}<br>2025: ${pct(percentagemAno("2025", partidoHistSel, d))}<br>Variação: ${pontos(variacao(d))}`
+  )
+
+  // legenda com a escala de cor
+  adicionarLegenda(mapa, html`<div>${partidoHistSel}, ${anoBaseSel} para 2025</div>
+    <div class="barra" style="background: linear-gradient(to right, ${escala(-limite)}, white, ${escala(limite)})"></div>
+    <div>${pontos(-limite)} a ${pontos(limite)}</div>`)
+
+  invalidation.then(() => mapa.remove())
+  return div
+}
+```
+
+:::
+
+## Row {height=560px}
+
+```{ojs}
+//| title: "Percentagem do partido selecionado em cada círculo e ano"
+
+{
+  // uma linha para o total nacional e uma para cada circulo
+  const linhas = ["Total", ...circulos].map(d => ({
+    distrito: d == "Total" ? "Portugal" : d,
+    p2022: percentagemAno("2022", partidoHistSel, d),
+    p2024: percentagemAno("2024", partidoHistSel, d),
+    p2025: percentagemAno("2025", partidoHistSel, d),
+    variacao: percentagemAno("2025", partidoHistSel, d) - percentagemAno(anoBaseSel, partidoHistSel, d)
+  }))
+
+  return Inputs.table(linhas, {
+    columns: ["distrito", "p2022", "p2024", "p2025", "variacao"],
+    header: { distrito: "Círculo", p2022: "2022", p2024: "2024", p2025: "2025", variacao: "Variação desde " + anoBaseSel },
+    format: { p2022: pct, p2024: pct, p2025: pct, variacao: pontos },
+    rows: 25
+  })
+}
+```
+
+# Estatísticas {scrolling="true"}
+
+## Row {height=560px}
+
+```{ojs}
+//| title: "Abstenção por círculo eleitoral"
+
+// barras horizontais com a abstencao de cada circulo
+Plot.plot({
+  height: 480,
+  marginLeft: 110,
+  marginTop: 30,
+  x: { label: "Abstenção (%)", percent: true, grid: true },
+  y: { label: null },
+  marks: [
+    // barras ordenadas pelo valor da abstencao
+    Plot.barX(porAbstencao, { x: "abstencao", y: "distrito", sort: { y: "x" }, fill: "#6c8ebf", tip: true }),
+    // linha vermelha com a abstencao nacional
+    Plot.ruleX([abstencao("Total")], { stroke: "#c0392b", strokeWidth: 2 }),
+    // texto por cima da linha
+    Plot.text([abstencao("Total")], { x: d => d, frameAnchor: "top", dy: -20, dx: 4, textAnchor: "start", text: d => "Nacional " + pct(d), fill: "#c0392b" })
+  ]
+})
+```
+
+```{ojs}
+//| title: "Votos a nível nacional por partido"
+
+// barras horizontais com o total de votos de cada partido, na cor do partido
+Plot.plot({
+  height: 480,
+  marginLeft: 140,
+  x: { label: "Votos", grid: true, tickFormat: "s" },
+  y: { label: null },
+  marks: [
+    Plot.barX(partidos.map(p => ({ partido: p, votos: dados[p].Total })), { x: "votos", y: "partido", sort: { y: "-x" }, fill: d => corPartido(d.partido), tip: true })
+  ]
+})
+```
+
+## Row {height=640px}
+
+```{ojs}
+//| title: "Percentagem dos principais partidos em cada círculo (mapa de calor)"
+
+// percentagem dos 8 partidos mais votados, circulos ordenados pela abstencao
+Plot.plot({
+  height: 560,
+  marginLeft: 110,
+  marginTop: 30,
+  padding: 0.05,
+  x: { label: null, domain: partidos.slice(0, 8), axis: "top" },
+  y: { label: null, domain: porAbstencao.map(d => d.distrito) },
+  // quanto mais escuro, maior a percentagem
+  color: { scheme: "blues", label: "% votos válidos", percent: true },
+  marks: [
+    // um quadrado por partido e circulo
+    Plot.cell(dadosCalor, { x: "partido", y: "distrito", fill: "percentagem", tip: true }),
+    // valor escrito dentro do quadrado, a branco nos quadrados escuros
+    Plot.text(dadosCalor, { x: "partido", y: "distrito", text: d => (d.percentagem * 100).toFixed(1) + "%", fill: d => d.percentagem > 0.25 ? "white" : "black", fontSize: 11 })
+  ]
+})
+```
+
+# Sunburst
+
+```{ojs}
+//| title: "Portugal - Partidos - Distritos (clique para fazer zoom, clique no centro para voltar)"
+
+// grafico sunburst com zoom
+// adaptado de https://observablehq.com/@d3/zoomable-sunburst (Mike Bostock, licenca ISC)
+sunburst = {
+  // estrutura hierarquica: Portugal, partidos, distritos
+  const hierarquia = {
+    name: "Portugal",
+    children: partidos.map(p => ({ name: p, children: circulos.filter(d => dados[p][d] != undefined).map(d => ({ name: d, value: dados[p][d] })) }))
+  }
+
+  // tamanho do desenho e largura de cada anel
+  const largura = 900
+  const raio = largura / 6
+
+  // soma os votos de cada nivel e ordena do maior para o menor
+  const arvore = d3.hierarchy(hierarquia).sum(d => d.value).sort((a, b) => b.value - a.value)
+  // calcula o angulo (x) e o anel (y) de cada no
+  const raiz = d3.partition().size([2 * Math.PI, 3])(arvore)
+  // posicao atual de cada no, muda com o zoom
+  raiz.each(d => d.atual = d)
+
+  // forma de cada arco a partir do angulo e do anel
+  const arco = d3.arc()
+    .startAngle(d => d.x0)
+    .endAngle(d => d.x1)
+    .padAngle(d => Math.min((d.x1 - d.x0) / 2, 0.005))
+    .padRadius(raio * 1.5)
+    .innerRadius(d => d.y0 * raio)
+    .outerRadius(d => Math.max(d.y0 * raio, d.y1 * raio - 1))
+
+  // cor do partido; os distritos usam a mesma cor mais clara
+  const corNo = d => {
+    // sobe na arvore ate chegar ao partido
+    while (d.depth > 1) d = d.parent
+    return corPartido(d.data.name)
+  }
+  // partidos mais fortes, distritos mais transparentes
+  const opacidadeNo = d => d.children ? 0.9 : 0.55
+
+  // so se mostram os dois aneis a volta do centro
+  const arcoVisivel = d => d.y1 <= 3 && d.y0 >= 1 && d.x1 > d.x0
+  // o texto so aparece se o arco tiver espaco
+  const textoVisivel = d => d.y1 <= 3 && d.y0 >= 1 && (d.y1 - d.y0) * (d.x1 - d.x0) > 0.03
+  // roda o texto para ficar ao longo do raio, virado para cima
+  const posicaoTexto = d => {
+    const x = (d.x0 + d.x1) / 2 * 180 / Math.PI
+    const y = (d.y0 + d.y1) / 2 * raio
+    return `rotate(${x - 90}) translate(${y},0) rotate(${x < 180 ? 0 : 180})`
+  }
+
+  // svg com o centro no meio
+  const svg = d3.create("svg").attr("viewBox", [-largura / 2, -largura / 2, largura, largura]).style("font", "11px sans-serif")
+
+  // um arco por partido e por distrito (o slice(1) tira o no Portugal)
+  const caminhos = svg.append("g")
+    .selectAll("path")
+    .data(raiz.descendants().slice(1))
+    .join("path")
+      .attr("fill", corNo)
+      .attr("fill-opacity", d => arcoVisivel(d.atual) ? opacidadeNo(d) : 0)
+      .attr("pointer-events", d => arcoVisivel(d.atual) ? "auto" : "none")
+      .attr("d", d => arco(d.atual))
+
+  // so os partidos tem zoom (os distritos nao tem filhos)
+  caminhos.filter(d => d.children).style("cursor", "pointer").on("click", zoom)
+
+  // tooltip com os valores
+  caminhos.append("title")
+    .text(d => {
+      const total = fmtNum(d.value) + " votos"
+      // partido: votos e percentagem nacional
+      if (d.depth == 1) {
+        return `${d.data.name}\n${total}\n${pct(d.value / raiz.value)} do total nacional`
+      }
+      // distrito: votos e percentagem dentro do partido
+      return `${d.parent.data.name} - ${d.data.name}\n${total}\n${pct(d.value / d.parent.value)} dos votos do partido`
+    })
+
+  // nomes escritos nos arcos
+  const textos = svg.append("g")
+    .attr("pointer-events", "none")
+    .attr("text-anchor", "middle")
+    .style("user-select", "none")
+    .selectAll("text")
+    .data(raiz.descendants().slice(1))
+    .join("text")
+      .attr("dy", "0.35em")
+      // texto branco no CH porque a cor e escura
+      .attr("fill", d => d.depth == 1 && d.data.name == "CH" ? "white" : "black")
+      .attr("fill-opacity", d => +textoVisivel(d.atual))
+      .attr("transform", d => posicaoTexto(d.atual))
+      .text(d => d.data.name)
+
+  // circulo central: clicar volta ao nivel anterior
+  const centro = svg.append("circle").datum(raiz).attr("r", raio).attr("fill", "none").attr("pointer-events", "all").style("cursor", "pointer").on("click", zoom)
+
+  // texto do centro com o nome e os votos do nivel mostrado
+  const textoCentro = svg.append("text").attr("text-anchor", "middle").attr("pointer-events", "none").style("font-size", "16px")
+  const nomeCentro = textoCentro.append("tspan").attr("x", 0).attr("dy", "-0.3em").style("font-weight", "bold")
+  const valorCentro = textoCentro.append("tspan").attr("x", 0).attr("dy", "1.3em")
+
+  function atualizarCentro(no) {
+    nomeCentro.text(no.data.name)
+    valorCentro.text(fmtNum(no.value) + " votos")
+  }
+  atualizarCentro(raiz)
+
+  function zoom(event, p) {
+    // o centro passa a levar ao nivel acima do escolhido
+    centro.datum(p.parent || raiz)
+    atualizarCentro(p)
+
+    // novas posicoes de cada arco em relacao ao no escolhido (o no escolhido ocupa a volta toda)
+    raiz.each(d => d.alvo = {
+      x0: Math.max(0, Math.min(1, (d.x0 - p.x0) / (p.x1 - p.x0))) * 2 * Math.PI,
+      x1: Math.max(0, Math.min(1, (d.x1 - p.x0) / (p.x1 - p.x0))) * 2 * Math.PI,
+      y0: Math.max(0, d.y0 - p.depth),
+      y1: Math.max(0, d.y1 - p.depth)
+    })
+
+    // animacao de 750 ms
+    const t = svg.transition().duration(750)
+
+    caminhos.transition(t)
+      // a cada passo da animacao a posicao atual aproxima-se da posicao alvo
+      .tween("data", d => {
+        const i = d3.interpolate(d.atual, d.alvo)
+        return t => d.atual = i(t)
+      })
+      // so anima os arcos que estao ou vao ficar visiveis
+      .filter(function(d) { return +this.getAttribute("fill-opacity") || arcoVisivel(d.alvo) })
+      .attr("fill-opacity", d => arcoVisivel(d.alvo) ? opacidadeNo(d) : 0)
+      .attr("pointer-events", d => arcoVisivel(d.alvo) ? "auto" : "none")
+      .attrTween("d", d => () => arco(d.atual))
+
+    // o mesmo para os textos
+    textos.filter(function(d) { return +this.getAttribute("fill-opacity") || textoVisivel(d.alvo) })
+      .transition(t)
+      .attr("fill-opacity", d => +textoVisivel(d.alvo))
+      .attrTween("transform", d => () => posicaoTexto(d.atual))
+  }
+
+  return html`<div class="sunburst">${svg.node()}</div>`
+}
+```
